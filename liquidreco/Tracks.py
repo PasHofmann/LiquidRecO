@@ -557,6 +557,9 @@ class ThreeDTrack:
         actual_spacing = track_length / number_of_intervals
         return t_values, actual_spacing
 
+    def get_end_points(self):
+        return self.nodes[0].position, self.nodes[-1].position
+
             
 
 

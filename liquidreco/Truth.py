@@ -26,6 +26,25 @@ class HitTruth:
         self.seg_primary_ids = seg_primary_ids  # per hit: [nSegs]
         self.seg_contrib_ids = seg_contrib_ids  # per hit: list of nSegs arrays
 
+    def __add__(self, other):
+        """Concatenate the hits of two HitTruth objects (e.g. x-fiber hits + y-fiber hits)."""
+        def cat(a, b):
+            if a is None or b is None:      # segment truth missing in one of them -> drop it
+                return None
+            return np.concatenate([a, b])
+
+        return HitTruth(
+            np.concatenate([self.n_segs, other.n_segs]),
+            np.concatenate([self.n_trajs, other.n_trajs]),
+            np.concatenate([self.edep, other.edep]),
+            cat(self.seg_starts, other.seg_starts),
+            cat(self.seg_stops, other.seg_stops),
+            cat(self.seg_edeps, other.seg_edeps),
+            cat(self.seg_lengths, other.seg_lengths),
+            cat(self.seg_primary_ids, other.seg_primary_ids),
+            cat(self.seg_contrib_ids, other.seg_contrib_ids),
+        )
+
     def __len__(self):
         return len(self.edep)
 
@@ -74,6 +93,18 @@ class HitTruth:
             for _, e in self.edep_by_primary()
         ])
 
+    def traj_ids_per_hit(self):
+        """Per hit: unique ids of all trajectories that contributed to it (empty array if none)."""
+        assert self.has_segments, "no segment truth in this file"
+        out = []
+        for contribs in self.seg_contrib_ids:
+            ids = [np.asarray(c).ravel() for c in contribs if len(c) > 0]
+            out.append(np.unique(np.concatenate(ids)) if ids else np.empty(0, dtype=int))
+        return out
+
+
+
+
 
 class ContingencyMatrix:
     """Rows = reco tracks (-1 = unassigned hits), columns = true particles."""
@@ -91,6 +122,36 @@ class ContingencyMatrix:
         M = np.zeros((len(r_ids), len(t_ids)))
         np.add.at(M, (r, t), weight)
         return cls(r_ids, t_ids, M)
+
+    @classmethod
+    def from_hit_lists(cls, reco_label, traj_lists, split=True):
+        """reco_label: [n_hits] track id per hit (-1 = unassigned).
+        traj_lists: per hit, array of the true ids contributing to it.
+        split=True: each hit has total weight 1, shared equally among its contributors.
+        split=False: each hit counts fully for every contributor."""
+
+        reco_entries = []    # one entry per (hit, contributing particle) pair
+        true_entries = []
+        weights = []
+
+        for hit_index, contributors in enumerate(traj_lists):
+            n_contributors = len(contributors)
+            if n_contributors == 0:
+                continue                      # hit without truth adds nothing
+
+            if split:
+                weight = 1.0 / n_contributors # hit weight 1, shared equally
+            else:
+                weight = 1.0                  # full weight for every contributor
+
+            for true_id in contributors:
+                reco_entries.append(reco_label[hit_index])
+                true_entries.append(true_id)
+                weights.append(weight)
+
+        return cls.from_labels(np.array(reco_entries, dtype=int),
+                            np.array(true_entries, dtype=int),
+                            np.array(weights, dtype=float))
 
     def __add__(self, other):
         """Sum two matrices of the SAME event (e.g. zy + xz), aligned on the union of ids."""
@@ -135,21 +196,35 @@ class ContingencyMatrix:
         return {int(t): b / c for t, b, c in zip(self.t_ids, best, col_tot) if c > 0}
 
     def match(self, min_purity=0.5, min_completeness=0.5):
-        """One-to-one matching by shared weight. Returns [(reco_id, true_id), ...]."""
+        """Many-to-one matching: several reco tracks may match the same true particle,
+        but each reco track matches at most one. Returns [(reco_id, true_id), ...]
+        (true ids can repeat).
+
+        1. each reco track points to the true particle that dominates it, and needs purity >= min_purity
+        2. the reco tracks pointing to the same particle are accepted only if together they
+           contain >= min_completeness of that particle's weight
+        """
         Mr, ids = self._real()
         if Mr.size == 0:
             return []
-        rows, cols = linear_sum_assignment(-Mr)
         col_tot = self.M.sum(axis=0)
-        matches = []
-        for i, j in zip(rows, cols):
-            shared = Mr[i, j]
-            if shared <= 0:
-                continue
-            if shared / Mr[i].sum() >= min_purity and shared / col_tot[j] >= min_completeness:
-                matches.append((int(ids[i]), int(self.t_ids[j])))
-        return matches
+        row_tot = Mr.sum(axis=1)
 
+        # step 1: dominant true particle of each reco track
+        best_col = Mr.argmax(axis=1)
+        candidates = {}                       # column index -> list of row indices
+        for i, j in enumerate(best_col):
+            if row_tot[i] > 0 and Mr[i, j] / row_tot[i] >= min_purity:
+                candidates.setdefault(j, []).append(i)
+
+        # step 2: completeness of the particle, summed over all its reco tracks
+        matches = []
+        for j, rows in candidates.items():
+            if Mr[rows, j].sum() / col_tot[j] >= min_completeness:
+                matches.extend((int(ids[i]), int(self.t_ids[j])) for i in rows)
+        return matches
+    
+    
     def pair_precision_recall(self):
         """Needs a matrix of hit COUNTS (build it with weight = ones)."""
         both = sum(comb(int(x), 2) for x in self.M.ravel())
@@ -165,12 +240,13 @@ class ContingencyMatrix:
         cols = {int(t): k for k, t in enumerate(self.t_ids)}
         correct = sum(Mr[rows[r], cols[t]] for r, t in matches)
         return {
-            "n_true": len(self.t_ids),
-            "n_reco": len(ids),
-            "n_matched": len(matches),
-            "weight_correct": correct,
-            "weight_total": self.total(),
-            "weight_unassigned": self.M[self.r_ids == self.UNASSIGNED].sum(),
+            "n_true": len(self.t_ids), #number of true particles
+            "n_reco": len(ids), #number of reconstructed tracks
+            "n_true_matched": len({t for _, t in matches}),   # true particles that were found
+            "n_reco_matched": len(matches),                   # reco tracks that belong to a true particle
+            "hits_correct": correct, #sum over the shared energy of the pairs
+            "hits_total": self.total(), #total shared energy
+            "hits_unassigned": self.M[self.r_ids == self.UNASSIGNED].sum(), #energy that is not assigned to any track
         }
 
     def counts_by_type(self, pdg_of, group=lambda pdg: abs(int(pdg)), **match_kwargs):
@@ -179,17 +255,19 @@ class ContingencyMatrix:
         Mr, ids = self._real()
         rows = {int(r): k for k, r in enumerate(ids)}
         cols = {int(t): k for k, t in enumerate(self.t_ids)}
-        matched_true = {t: r for r, t in self.match(**match_kwargs)}   # true_id -> reco_id
+        matched_true = {}
+        for r, t in self.match(**match_kwargs):
+            matched_true.setdefault(t, []).append(r)
         col_tot = self.M.sum(axis=0)
 
         out = {}
         for t, k in cols.items():
             key = group(pdg_of[t])
             d = out.setdefault(key, {"n_true": 0, "n_matched": 0,
-                                     "weight_total": 0.0, "weight_correct": 0.0})
+                                     "hits_total": 0.0, "hits_correct": 0.0})
             d["n_true"] += 1
-            d["weight_total"] += col_tot[k]
+            d["hits_total"] += col_tot[k]
             if t in matched_true:
                 d["n_matched"] += 1
-                d["weight_correct"] += Mr[rows[matched_true[t]], k]
+                d["hits_correct"] += sum(Mr[rows[r], k] for r in matched_true[t])
         return out

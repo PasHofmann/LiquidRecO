@@ -810,14 +810,14 @@ class Build_ThreeD_tracks(ModuleBase):
                     signs_zy.append(signs_xz[0])
                 elif len(signs_xz) == 0:
                     signs_xz.append(signs_zy[0])
-                if signs_zy[0] != signs_xz[0]:                     
-                    print(f"\n weird edge case: signs_zy[0] = {signs_zy[0]} while signs_xz[0] = {signs_xz[0]}")
-                    continue                
                 if signs_zy[0] != signs_xz[0]:
                     track_z_y = track_z_y.reverse_track()
                     track_x_z = track_x_z.reverse_track()
                     signs_zy, turning_points_zy, subtracks_zy = track_z_y.split_into_monotonous_subtracks()
                     signs_xz, turning_points_xz, subtracks_xz = track_x_z.split_into_monotonous_subtracks()
+                if signs_zy[0] != signs_xz[0]:                     
+                    print(f"\n weird edge case: signs_zy[0] = {signs_zy[0]} while signs_xz[0] = {signs_xz[0]}")
+                    continue                
                 matched_turning_points = match_turning_points(turning_points_zy, turning_points_xz)
                 nodes_z_y = track_z_y.nodes
                 nodes_x_z = track_x_z.nodes
@@ -1191,6 +1191,32 @@ def combine_contingency(parts):
         cols = np.searchsorted(t_all, t_ids)
         M_all[np.ix_(rows, cols)] += M
     return r_all, t_all, M_all
+        
+def make_list_of_node_positions(ThreeD_tracks):
+    node_positions = []
+    for track in ThreeD_tracks:
+         for node in track.nodes:
+             node_positions.append(node.position)
+    return np.array(node_positions)
+
+def make_list_of_segment_centers(truth):
+    if not any(len(s) > 0 for s in truth.seg_starts):
+        return np.empty((0, 3))
+    starts = np.concatenate([s[:, :3] for s in truth.seg_starts if len(s) > 0])
+    stops = np.concatenate([s[:, :3] for s in truth.seg_stops if len(s) > 0])
+    centers = starts + (stops-starts)/2
+    return centers
+
+def compute_average_distance_to_closest_node(node_positions, seg_centers):
+    node_positions = np.asarray(node_positions).reshape(-1, 3)
+    seg_centers = np.asarray(seg_centers).reshape(-1, 3)
+    if len(node_positions) == 0 or len(seg_centers) == 0:
+        return np.nan, np.empty(0)
+
+    # distances[i, j] = distance between segment center i and node j
+    distances = np.linalg.norm(seg_centers[:, None, :] - node_positions[None, :, :], axis=2)
+    closest = distances.min(axis=1)      # per segment center: distance to its closest node
+    return closest.mean(), closest
 
 class Reco_eval(ModuleBase):
     def __init__(self):
@@ -1208,6 +1234,8 @@ class Reco_eval(ModuleBase):
 
     def _initialise(self):
         self.eval_file = self.args.eval_file + ".txt"
+        self.distances = np.empty(0)
+        self.end_point_distances = np.empty(0)
 
     def _process(self, event:Event):
         self.min_charge_thresh = event["min_charge_thresh"]
@@ -1218,12 +1246,32 @@ class Reco_eval(ModuleBase):
         track_pairs = event["track_pairs"]
         line_index_zy = event["line_index_zy"]
         line_index_xz = event["line_index_xz"]
-        track_lengths = [0,0]
+        traj = event["true_trajectories"]
+        main = np.asarray(traj["parent_id"]) == 0
+        starts = np.array([np.asarray(p, dtype=float)[:3] for p in traj["start"][main]]).reshape(-1, 3)
+        ends   = np.array([np.asarray(p, dtype=float)[:3] for p in traj["end"][main]]).reshape(-1, 3)
+        at_least_one_traj = len(starts)>0
+        if at_least_one_traj:
+            traj_threeDmomentum = traj["mom"][main][0,:-1]
+            traj_momentum = np.linalg.norm(traj_threeDmomentum)
+            traj_cos_theta = traj_threeDmomentum[2] / max(traj_momentum, 1e-6)
+            event.add_data("traj_momentum", traj_momentum)
+            event.add_data("traj_cos_theta", traj_cos_theta)
+        else:
+            event.add_data("traj_momentum", np.nan)
+            event.add_data("traj_cos_theta", np.nan)
+        event.add_data("at_least_one_traj", at_least_one_traj)
+        traj_end_points = np.concatenate([starts, ends])
         data = [0,0]
         truth = [0,0]
         plane_contingency_matrix = [0,0]
+        ThreeDTracks = event["ThreeD_tracks"]
+        at_least_one_reco = len(ThreeDTracks)>0
+        event.add_data("at_least_one_reco", at_least_one_reco)
+        track_end_points = np.array([track.get_end_points() for track in ThreeDTracks]).reshape(-1,3)
+        node_positions = make_list_of_node_positions(ThreeDTracks)
+        
 
-        plane_total_edep = [0,0]
 
         for fiber_hits, u_name, v_name, axis_index, fiber_hits_truth, line_index in zip([x_fiber_hits, y_fiber_hits], ["z", "x"], ["y", "z"], [0, 1], [x_fiber_hits_truth, y_fiber_hits_truth], [line_index_zy, line_index_xz]):
             if not fiber_hits:
@@ -1232,6 +1280,9 @@ class Reco_eval(ModuleBase):
             data[axis_index] = data_2D(fiber_hits, u_name, v_name, self.min_charge_thresh)
             truth[axis_index] = fiber_hits_truth.select(mask)
 
+            all_prim = np.concatenate([np.asarray(p) for p in truth[axis_index].seg_primary_ids if len(p) > 0])
+
+
             line_index = np.asarray(line_index)
             assert len(line_index) == len(data[axis_index]) == len(truth[axis_index])
 
@@ -1239,17 +1290,18 @@ class Reco_eval(ModuleBase):
             for track_pair in track_pairs:
                 track_index[np.isin(line_index, track_pair[axis_index].line_ids)] = track_pair[axis_index].track_id
 
-            true_label = truth[axis_index].main_primary_id      # compute once, it's a loop inside
-            has_truth = true_label != HitTruth.NO_PARTICLE      # drop hits without any segment
-
-            cm = ContingencyMatrix.from_labels(
-                track_index[has_truth], true_label[has_truth], truth[axis_index].edep[has_truth]
-            )
+            traj_lists = truth[axis_index].traj_ids_per_hit()
+            cm = ContingencyMatrix.from_hit_lists(track_index, traj_lists, split=True)
             plane_contingency_matrix[axis_index] = cm
             
-
+        seg_centers = make_list_of_segment_centers(truth[0]+truth[1])
+        average_distances, distances = compute_average_distance_to_closest_node(node_positions, seg_centers)
+        average_end_point_distances, end_point_distances = compute_average_distance_to_closest_node(track_end_points, traj_end_points)
         parts = [c for c in plane_contingency_matrix if isinstance(c, ContingencyMatrix)]
-
+        if len(distances)>0:
+            self.distances = np.concatenate([self.distances, distances])
+        if len(end_point_distances)>0:
+            self.end_point_distances = np.concatenate([self.end_point_distances, end_point_distances])
         if not parts:
             return
         contingency_matrix = parts[0] if len(parts) == 1 else parts[0] + parts[1]
@@ -1282,28 +1334,45 @@ class Reco_eval(ModuleBase):
         else:
             main_purity = -1.0
 
-        print("\n true_main_completeness = ", completeness, "\n true_main_purity = ", main_purity, "\n true_assigned_ratio = ",  c["weight_correct"] / max(c["weight_total"], 1e-12))
+
 
         c = contingency_matrix.counts()
         event.add_data("true_main_completeness", completeness)
         event.add_data("true_main_purity", main_purity)
-        event.add_data("true_assigned_ratio", c["weight_correct"] / max(c["weight_total"], 1e-12))
+        event.add_data("true_assigned_ratio", c["hits_correct"] / max(c["hits_total"], 1e-12))
+        event.add_data("average_node_seg_dist", average_distances)
+        event.add_data("average_end_point_dist", average_end_point_distances)
 
     def _finalise(self):
         t = self.totals
+        total_average_distances = self.distances.mean()
+        total_distances_std = self.distances.std()
+        total_average_end_point_distances = self.end_point_distances.mean()
+        total_end_point_distances_std = self.end_point_distances.std()
         with open(self.eval_file, "w") as f:
             if not t or t["n_true"] == 0 or t["n_reco"] == 0:
                 print("no events to evaluate", file=f)
                 return
-            print(f"efficiency         = {t['n_matched'] / t['n_true']:.3f}", file=f)
-            print(f"fake rate          = {1 - t['n_matched'] / t['n_reco']:.3f}", file=f)
-            print(f"assigned correctly = {t['weight_correct'] / t['weight_total']:.3f}", file=f)
-            print(f"\nper particle type:", file=f)
-            for key, d in sorted(self.totals_by_type.items()):
-                print(f"|pdg| = {key}: n = {d['n_true']}, "
-                        f"efficiency = {d['n_matched'] / d['n_true']:.3f}, "
-                        f"assigned = {d['weight_correct'] / max(d['weight_total'], 1e-12):.3f}", file=f)
-
+            #print(f"efficiency         = {t['n_true_matched'] / t['n_true']:.3f}", file=f)
+            #print(f"fake rate          = {1 - t['n_reco_matched'] / t['n_reco']:.3f}", file=f)
+            #print(f"assigned correctly = {t['hits_correct'] / t['hits_total']:.3f}", file=f)
+            #print(f"reco_per_true = {t['n_reco']/t['n_true']:.3f}", file=f)
+            #print(f"matched_reco_per_true = {t['n_reco_matched']/max(t['n_true_matched'], 1):.3f}", file=f)
+            print(f"total average node segment distance = {total_average_distances:.3f}", file=f)
+            print(f"total node segment distance StDev = {total_distances_std:.3f}", file=f)
+            print(f"total average end point distance = {total_average_end_point_distances:.3f}", file=f)
+            print(f"total end point distance StDev = {total_end_point_distances_std:.3f}", file=f)
+            #print(f"\nper particle type:", file=f)
+            #for key, d in sorted(self.totals_by_type.items()):
+            #    print(f"|pdg| = {key}: n = {d['n_true']}, "
+            #            f"efficiency = {d['n_matched'] / d['n_true']:.3f}, "
+            #            f"assigned = {d['hits_correct'] / max(d['hits_total'], 1e-12):.3f}", file=f)
+        np.savez(
+            self.args.eval_file + ".npz",
+            node_seg_distances=self.distances,
+            end_point_distances=self.end_point_distances,
+            **{f"total_{k}": v for k, v in self.totals.items()},
+        )
             
         
 

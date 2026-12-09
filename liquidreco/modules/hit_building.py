@@ -40,7 +40,6 @@ class HitBuilder2D(ModuleBase):
         positions = event["raw_positions"]
         weights = event["raw_weights"]
         times = event["raw_times"]
-        print("len(raw_times) = ", len(times))
 
         assert (
             len(positions.shape) == 2 and 
@@ -134,7 +133,7 @@ class HitBuilder2D(ModuleBase):
                 "n_trajs": event["raw_true_n_trajs"],
                 "edep":    event["raw_true_edeps"],     # was "edeps"
             }
-
+            print("\n np.unique(raw_true_n_segs) = ", np.unique(np.asarray(event["raw_true_n_segs"])))
             segment_truth = {}
             if "raw_true_seg_starts" in keys:
                 segment_truth = {
@@ -145,12 +144,21 @@ class HitBuilder2D(ModuleBase):
                     "seg_primary_ids": event["raw_true_seg_primary_ids"],
                     "seg_contrib_ids": event["raw_true_seg_contrib_ids"],
                 }
+                raw = event["raw_true_seg_contrib_ids"]
+                print("\n ", type(raw), len(raw))
+                print("\n ", type(raw[0]), np.asarray(raw[0], dtype=object).shape)
+                print("\n ", raw[0])
+                all_ids = np.concatenate([np.asarray(s).ravel() for hit in raw for s in hit])
+                print("\n ids in event:", np.unique(all_ids))
+                traj = event["true_trajectories"]
+                print("\n traj_id = ", traj["traj_id"], "\n partent_id = ", traj["parent_id"], "\n pdg = ", traj["pdg"])
 
             all_truth = {**scalar_truth, **segment_truth}
 
             for name, hit_ids in (("x", x_hit_ids), ("y", y_hit_ids), ("z", z_hit_ids)):
                 plane_truth = {k: v[hit_ids] for k, v in all_truth.items()}
                 event.add_data(f"{name}_fiber_hits_truth", HitTruth(**plane_truth))
+            
             def _finalise(self):
                 log_module_name("HitBuilder2D", file_path="modules.txt")
 

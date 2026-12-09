@@ -105,7 +105,7 @@ makePairs_gap_coefficient = 0.
 makePairs_pair_penalty = 1.
 
 #module_base
-number_of_events = 200
+number_of_events = 50
 
 #tracks
 z_range_fiber_dist = .55
@@ -114,7 +114,7 @@ turning_point_matches_sigma_z = 5
 turning_point_matches_unmatched_penalty = .5
 
 #ModuleBase
-ModuleBase_SelectedEvents = [3, 4, 5, 9]
+ModuleBase_SelectedEvents = []
 
 #Add_internal_nodes
 define_node_hit_regions_average_node_hit_number = 6.

@@ -40,11 +40,13 @@ def collect_unique_segments(event):
     (start_x, start_y, start_z, stop_x, stop_y, stop_z, primary_id, edep).
     Segments shared by several hits are only kept once."""
     rows = []
-    for st, sp, pr, ed in zip(event["raw_true_seg_starts"], event["raw_true_seg_stops"],
-                              event["raw_true_seg_primary_ids"], event["raw_true_seg_edeps"]):
+    for st, sp, pr, ed, co in zip(event["raw_true_seg_starts"], event["raw_true_seg_stops"],
+                              event["raw_true_seg_primary_ids"], event["raw_true_seg_edeps"],
+                              event["raw_true_seg_contrib_ids"]):
         if len(st) == 0:
             continue
-        rows.append(np.column_stack([st[:, :3], sp[:, :3], pr, ed]))
+        traj = np.array([c[0] if len(c) else -1 for c in co]) #we randomly choose the first trajectory id because of missing main track information
+        rows.append(np.column_stack([st[:, :3], sp[:, :3], pr, ed, traj]))
     if not rows:
         return np.empty((0, 8))
     return np.unique(np.concatenate(rows), axis=0)
@@ -198,18 +200,31 @@ class MakeTree(ModuleBase):
         self.tree.Branch("true_main_purity", self.true_main_purity, "true_main_purity/F")
         self.true_assigned_ratio = np.zeros(1, dtype=np.float32)
         self.tree.Branch("true_assigned_ratio", self.true_assigned_ratio, "true_assigned_ratio/F")
+        self.average_node_seg_dist = np.zeros(1,dtype=np.float32)
+        self.tree.Branch("average_node_seg_dist", self.average_node_seg_dist, "average_node_seg_dist/F")
+        self.average_end_point_dist = np.zeros(1,dtype=np.float32)
+        self.tree.Branch("average_end_point_dist", self.average_end_point_dist, "average_end_point_dist/F")
+
+        self.at_least_one_reco = np.zeros(1,dtype=bool)
+        self.tree.Branch("at_least_one_reco", self.at_least_one_reco, "at_least_one_reco/O")
+        self.at_least_one_traj = np.zeros(1,dtype=bool)
+        self.tree.Branch("at_least_one_traj", self.at_least_one_traj, "at_least_one_traj/O")
+        self.traj_momentum = np.zeros(1,dtype=np.float32)
+        self.tree.Branch("traj_momentum", self.traj_momentum, "traj_momentum/F")
+        self.traj_cos_theta = np.zeros(1,dtype=np.float32)
+        self.tree.Branch("traj_cos_theta", self.traj_cos_theta, "traj_cos_theta/F")
 
         self.seg_vectors = {}
         for name, vtype in [("start_x", "float"), ("start_y", "float"), ("start_z", "float"),
                             ("stop_x", "float"),  ("stop_y", "float"),  ("stop_z", "float"),
-                            ("primary_id", "int"), ("edep", "float")]:
+                            ("primary_id", "int"), ("edep", "float"), ("traj_id", "int")]:
             vec = std.vector(vtype)()
             self.seg_vectors[name] = vec
             self.tree.Branch("true_seg_" + name, vec)
 
     def _process(self, event:Event):
         self.event_id[0] = event["id"]
-        print(event["id"])
+        print("\n Event id = ", event["id"])
         self.min_charge_thresh=event["min_charge_thresh"]
 
         in_and_f_z_y=event["in_and_f_z_y"]
@@ -267,6 +282,11 @@ class MakeTree(ModuleBase):
         self.track_nodes_y.clear()
         self.track_nodes_z.clear()
         self.track_node_charges.clear()
+
+        self.at_least_one_reco[0] = False
+        self.at_least_one_traj[0] = False
+        self.traj_momentum[0] = np.nan
+        self.traj_cos_theta[0] = np.nan
 
         for vec in self.seg_vectors.values():
             vec.clear()
@@ -427,11 +447,22 @@ class MakeTree(ModuleBase):
             self.true_main_purity[0] = event["true_main_purity"]
         if "true_assigned_ratio" in event._data:
             self.true_assigned_ratio[0] = event["true_assigned_ratio"]
-
+        if "average_node_seg_dist" in event._data:
+            self.average_node_seg_dist[0] = event["average_node_seg_dist"]
+        if "average_end_point_dist" in event._data:
+            self.average_end_point_dist[0] = event["average_end_point_dist"]
+        if "at_least_one_reco" in event._data:
+            self.at_least_one_reco[0] = bool(event["at_least_one_reco"])
+        if "at_least_one_traj" in event._data:
+            self.at_least_one_traj[0] = bool(event["at_least_one_traj"])
+        if "traj_momentum" in event._data:
+            self.traj_momentum[0] = event["traj_momentum"]
+        if "traj_cos_theta" in event._data:
+            self.traj_cos_theta[0] = event["traj_cos_theta"]
         if "raw_true_seg_starts" in event._data:
             segs = collect_unique_segments(event)
             for k, (name, vec) in enumerate(self.seg_vectors.items()):
-                cast = int if name == "primary_id" else float
+                cast = int if name in ("primary_id", "traj_id") else float
                 fill_vector_from_array(vec, segs[:, k], cast=cast)
 
         self.tree.Fill()
