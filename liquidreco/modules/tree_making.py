@@ -485,6 +485,49 @@ class MakeTree(ModuleBase):
 
 
 
+class Simplified_MakeTree(ModuleBase):
+    """Saves the event id and the true-segment-to-reco-node distances to a ROOT tree."""
+ 
+    def __init__(self):
+        super().__init__()
+        self.requirements = ["seg_to_node_distances"]
+ 
+    def _setup_cli_options(self, parser):
+        parser.add_argument(
+            "--file_name",
+            help="Name of the saved root file",
+            required=False, default="Hough2D-results", type=str,
+        )
+ 
+    def _initialise(self) -> None:
+        self.file_name = self.args.file_name
+        self.file = ROOT.TFile(self.file_name + ".root", "RECREATE")
+        self.tree = ROOT.TTree("RecoTree", "segment to node distances")
+ 
+        self.event_id = np.zeros(1, dtype=np.int32)
+        self.tree.Branch("event_id", self.event_id, "event_id/I")
+ 
+        self.seg_to_node_distances = std.vector('float')()
+        self.tree.Branch("seg_to_node_distances", self.seg_to_node_distances)
+ 
+    def _process(self, event: Event):
+        self.event_id[0] = event["id"]
+        print("\n Event id = ", event["id"])
+ 
+        fill_vector_from_array(self.seg_to_node_distances,
+                               event["seg_to_node_distances"], cast=float)
+ 
+        self.tree.Fill()
+ 
+    def _help(self) -> str:
+        return "Generates a ROOT Tree with the event id and the distances from each true segment to the closest reconstructed node."
+ 
+    def _finalise(self):
+        self.file.Write()
+        ROOT.TNamed("config", save_params()).Write()
+        self.file.Close()
+        log_module_name("Maketree", file_path="modules.txt")
+ 
 
 
 
