@@ -1375,7 +1375,43 @@ class Reco_eval(ModuleBase):
         )
             
         
+class Simplified_Reco_eval(ModuleBase):
+    """Computes, per event, the distance from each true segment center
+    to the closest reconstructed 3D track node and stores it in the event."""
 
+    def __init__(self):
+        super().__init__()
+        self.requirements = ["x_fiber_hits", "y_fiber_hits", "min_charge_thresh",
+                             "x_fiber_hits_truth", "y_fiber_hits_truth",
+                             "ThreeD_tracks"]
+
+    def _process(self, event: Event):
+        min_charge_thresh = event["min_charge_thresh"]
+        planes = zip([event["x_fiber_hits"], event["y_fiber_hits"]],
+                     [event["x_fiber_hits_truth"], event["y_fiber_hits_truth"]])
+
+        # truth hits above the charge threshold, for each plane that has hits
+        truth_parts = []
+        for fiber_hits, fiber_hits_truth in planes:
+            if not fiber_hits:
+                continue
+            mask = np.array([hit.weight > min_charge_thresh for hit in fiber_hits])
+            truth_parts.append(fiber_hits_truth.select(mask))
+
+        ThreeDTracks = event["ThreeD_tracks"]
+
+        if not truth_parts or len(ThreeDTracks) == 0:
+            event.add_data("seg_to_node_distances", np.empty(0))
+            return
+
+        truth = truth_parts[0] if len(truth_parts) == 1 else truth_parts[0] + truth_parts[1]
+        seg_centers = make_list_of_segment_centers(truth)
+        node_positions = make_list_of_node_positions(ThreeDTracks)
+
+        average_distances, distances = compute_average_distance_to_closest_node(
+            node_positions, seg_centers)
+
+        event.add_data("seg_to_node_distances", np.asarray(distances))
     
 
 
