@@ -113,12 +113,14 @@ class ModuleBase(ABC):
         """
 
         ## check if the events should still be processed
-        if self._events_seen >= parameters.number_of_events:
+        if (self._events_seen <= parameters.events_range[0]) or (self._events_seen >= parameters.events_range[1]):
+            self._events_seen +=1
             return
         
         self._events_seen +=1
         if len(parameters.ModuleBase_SelectedEvents) > 0:
             if event["id"] not in parameters.ModuleBase_SelectedEvents:
+                self._events_seen +=1
                 return
         
         ## check that all the required stuff is in the event
