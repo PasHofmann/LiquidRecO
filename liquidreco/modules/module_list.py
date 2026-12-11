@@ -4,17 +4,32 @@ from liquidreco.base import Singleton
 
 from liquidreco.modules.module_base import ModuleBase
 from liquidreco.modules.peak_finding import HesseRidgeDetection2D, HesseRidgeDetection3D, PeakFinder2D
-from liquidreco.modules.reconstruction import HoughTransform2D, HoughTransform3D, LocalMeanDBSCAN, MinimumSpanningTree2D, RANSAC2D
+from liquidreco.modules.reconstruction import HoughTransform3D, LocalMeanDBSCAN, MinimumSpanningTree2D, RANSAC2D
 from liquidreco.modules.hit_building import HitBuilder2D, HitBuilder3D
 from liquidreco.modules.utility import WeightScaling
 from liquidreco.modules.plotting import HitPlotter2D, HitPlotter3D
 
-from liquidreco.modules.Hit_assigning import AssignHits #Pascal
-from liquidreco.modules.Track_finding import CutLines, Refit_lines, Find_simple_tracks, Ransac_refit_lines, Refit_lines_TLS, Unasigned_refit_lines, Unasigned_RANSAC_refit_lines
-from liquidreco.modules.tree_making import MakeTree
+from liquidreco.modules.Track_finding import Refit_lines, Find_simple_tracks, Ransac_refit_lines, Unasigned_RANSAC_refit_lines
+from liquidreco.modules.tree_making import MakeTree, Simplified_MakeTree
 from liquidreco.modules.plot_HoughSpace import HoughTransformPlot
 from liquidreco.modules.ThreeD_Matching import ThreeDMatching
-from liquidreco.modules.Soft_ThreeD_Matching import Find_candidate_tracks, SoftThreeDMatching, Muon_Main_track_statistics, Build_ThreeD_tracks, Add_internal_nodes, Reco_eval
+from liquidreco.modules.Soft_ThreeD_Matching import Reco_eval, Simplified_Reco_eval
+
+# modules of the reconstruction pipeline
+from liquidreco.modules.final_reco import (
+    AssignHits,
+    CutLines,
+    Refit_lines_TLS,
+    Unasigned_refit_lines,
+    HoughTransform2D,
+    Find_candidate_tracks,
+    SoftThreeDMatching,
+    Muon_Main_track_statistics,
+    Build_ThreeD_tracks,
+    Add_internal_nodes,
+    Change_reco_parameters,
+    PrintParameters,
+)
 
     
 class ModuleList(metaclass=Singleton):
@@ -76,6 +91,7 @@ class ModuleList(metaclass=Singleton):
 
 ## utility
 ModuleList().register(WeightScaling)
+ModuleList().register(Change_reco_parameters)
 
 ## hit building
 ModuleList().register(HitBuilder2D)
@@ -119,3 +135,7 @@ ModuleList().register(MakeTree)
 ##Statistics
 ModuleList().register(Muon_Main_track_statistics)
 ModuleList().register(Reco_eval)
+ModuleList().register(Simplified_Reco_eval)
+ModuleList().register(Simplified_MakeTree)
+
+ModuleList().register(PrintParameters)
